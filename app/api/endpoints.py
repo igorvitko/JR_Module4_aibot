@@ -1,11 +1,22 @@
-from fastapi import APIRouter, Depends
+import logging
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.models import Keyword, NewsItem, Post, Source, get_db
+from app.api.schemas import (
+    KeywordCreate, KeywordOut, NewsItemOut, SourceBase, SourceCreate, SourceOut,
+    SourceUpdate, normalize_tg_username,
+)
+from app.news_parser.sites import parse_all_sites
+from app.models import Keyword, NewsItem, Post, Source, SourceType, get_db
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api")
 
+
+# ---------- System ----------
 
 @router.get("/health", tags=["system"], summary="Перевірка стану сервісу")
 def health(db: Session = Depends(get_db)):
@@ -23,3 +34,171 @@ def health(db: Session = Depends(get_db)):
             "posts": count(Post),
         },
     }
+
+
+# ---------- Sources ----------
+
+def _get_source_or_404(db: Session, source_id: int) -> Source:
+    source = db.get(Source, source_id)
+    if not source:
+        raise HTTPException(status_code=404, detail="Джерело не знайдено")
+    return source
+
+
+def _source_exists(db: Session, type_: SourceType, url: str, exclude_id: int | None = None) -> bool:
+    stmt = select(Source.id).where(Source.type == type_, Source.url == url)
+    if exclude_id is not None:
+        stmt = stmt.where(Source.id != exclude_id)
+    return db.scalar(stmt) is not None
+
+
+@router.get("/sources/", response_model=list[SourceOut], tags=["sources"],
+            summary="Список джерел")
+def list_sources(
+    type: Optional[SourceType] = Query(None, description="Фільтр за типом"),
+    enabled: Optional[bool] = Query(None, description="Фільтр за активністю"),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=500),
+    db: Session = Depends(get_db),
+):
+    stmt = select(Source).order_by(Source.id).offset(skip).limit(limit)
+    if type is not None:
+        stmt = stmt.where(Source.type == type)
+    if enabled is not None:
+        stmt = stmt.where(Source.enabled == enabled)
+    return db.scalars(stmt).all()
+
+
+@router.get("/sources/{source_id}", response_model=SourceOut, tags=["sources"],
+            summary="Отримати джерело за id")
+def get_source(source_id: int, db: Session = Depends(get_db)):
+    return _get_source_or_404(db, source_id)
+
+
+@router.post("/sources/", response_model=SourceOut, status_code=status.HTTP_201_CREATED,
+             tags=["sources"], summary="Додати джерело")
+def create_source(data: SourceCreate, db: Session = Depends(get_db)):
+    """Додає сайт (URL або RSS) чи Telegram-канал (username, наприклад `@telegram`)."""
+    if _source_exists(db, data.type, data.url):
+        raise HTTPException(status_code=409, detail="Таке джерело вже існує")
+    source = Source(**data.model_dump())
+    db.add(source)
+    db.commit()
+    logger.info("Додано джерело id=%s type=%s url=%s", source.id, source.type.value, source.url)
+    return source
+
+
+@router.patch("/sources/{source_id}", response_model=SourceOut, tags=["sources"],
+              summary="Редагувати джерело")
+def update_source(source_id: int, data: SourceUpdate, db: Session = Depends(get_db)):
+    """Часткове оновлення: передайте лише поля, які треба змінити."""
+    source = _get_source_or_404(db, source_id)
+    changes = data.model_dump(exclude_unset=True)
+
+    # Перевіряємо підсумковий стан через ту саму валідацію, що й при створенні
+    merged = {
+        "type": source.type, "name": source.name,
+        "url": source.url, "enabled": source.enabled, **changes,
+    }
+    try:
+        validated = SourceBase(**merged)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+    if _source_exists(db, validated.type, validated.url, exclude_id=source.id):
+        raise HTTPException(status_code=409, detail="Таке джерело вже існує")
+
+    for field in ("type", "name", "url", "enabled"):
+        setattr(source, field, getattr(validated, field))
+    db.commit()
+    logger.info("Оновлено джерело id=%s: %s", source.id, list(changes))
+    return source
+
+
+@router.delete("/sources/{source_id}", status_code=status.HTTP_204_NO_CONTENT,
+               tags=["sources"], summary="Видалити джерело")
+def delete_source(source_id: int, db: Session = Depends(get_db)):
+    source = _get_source_or_404(db, source_id)
+    db.delete(source)
+    db.commit()
+    logger.info("Видалено джерело id=%s", source_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# ---------- Keywords ----------
+
+def _get_keyword_or_404(db: Session, keyword_id: int) -> Keyword:
+    keyword = db.get(Keyword, keyword_id)
+    if not keyword:
+        raise HTTPException(status_code=404, detail="Ключове слово не знайдено")
+    return keyword
+
+
+@router.get("/keywords/", response_model=list[KeywordOut], tags=["keywords"],
+            summary="Список ключових слів")
+def list_keywords(db: Session = Depends(get_db)):
+    return db.scalars(select(Keyword).order_by(Keyword.id)).all()
+
+
+@router.get("/keywords/{keyword_id}", response_model=KeywordOut, tags=["keywords"],
+            summary="Отримати ключове слово за id")
+def get_keyword(keyword_id: int, db: Session = Depends(get_db)):
+    return _get_keyword_or_404(db, keyword_id)
+
+
+@router.post("/keywords/", response_model=KeywordOut, status_code=status.HTTP_201_CREATED,
+             tags=["keywords"], summary="Додати ключове слово")
+def create_keyword(data: KeywordCreate, db: Session = Depends(get_db)):
+    """Новини без жодного з ключових слів не потраплять до AI-генерації (день 6)."""
+    if db.scalar(select(Keyword.id).where(Keyword.word == data.word)):
+        raise HTTPException(status_code=409, detail="Таке слово вже існує")
+    keyword = Keyword(word=data.word)
+    db.add(keyword)
+    db.commit()
+    logger.info("Додано ключове слово id=%s word=%s", keyword.id, keyword.word)
+    return keyword
+
+
+@router.put("/keywords/{keyword_id}", response_model=KeywordOut, tags=["keywords"],
+            summary="Редагувати ключове слово")
+def update_keyword(keyword_id: int, data: KeywordCreate, db: Session = Depends(get_db)):
+    keyword = _get_keyword_or_404(db, keyword_id)
+    clash = db.scalar(select(Keyword.id).where(Keyword.word == data.word, Keyword.id != keyword_id))
+    if clash:
+        raise HTTPException(status_code=409, detail="Таке слово вже існує")
+    keyword.word = data.word
+    db.commit()
+    logger.info("Оновлено ключове слово id=%s word=%s", keyword.id, keyword.word)
+    return keyword
+
+
+@router.delete("/keywords/{keyword_id}", status_code=status.HTTP_204_NO_CONTENT,
+               tags=["keywords"], summary="Видалити ключове слово")
+def delete_keyword(keyword_id: int, db: Session = Depends(get_db)):
+    keyword = _get_keyword_or_404(db, keyword_id)
+    db.delete(keyword)
+    db.commit()
+    logger.info("Видалено ключове слово id=%s", keyword_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# ---------- News & parsing ----------
+
+@router.get("/news/", response_model=list[NewsItemOut], tags=["news"],
+            summary="Список зібраних новин")
+def list_news(
+    source: Optional[str] = Query(None, description="Фільтр за назвою джерела"),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(50, ge=1, le=500),
+    db: Session = Depends(get_db),
+):
+    stmt = select(NewsItem).order_by(NewsItem.published_at.desc()).offset(skip).limit(limit)
+    if source:
+        stmt = stmt.where(NewsItem.source == source)
+    return db.scalars(stmt).all()
+
+
+@router.post("/parse/sites", tags=["news"], summary="Запустити парсинг сайтів вручну")
+def run_site_parsing(db: Session = Depends(get_db)):
+    """Обходить усі активні джерела типу `site`. З дня 5 це ж виконує Celery за розкладом."""
+    return parse_all_sites(db)
