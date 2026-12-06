@@ -1,0 +1,33 @@
+import hashlib
+import logging
+import os
+from logging.handlers import RotatingFileHandler
+
+from app.config import settings
+
+
+def setup_logging() -> None:
+    """Логування в консоль і у файл logs/app.log."""
+    os.makedirs("logs", exist_ok=True)
+    fmt = logging.Formatter("%(asctime)s | %(levelname)-8s | %(name)s | %(message)s")
+
+    root = logging.getLogger()
+    root.setLevel(settings.LOG_LEVEL)
+    if root.handlers:
+        return
+
+    console = logging.StreamHandler()
+    console.setFormatter(fmt)
+    root.addHandler(console)
+
+    file_handler = RotatingFileHandler(
+        "logs/app.log", maxBytes=2_000_000, backupCount=3, encoding="utf-8"
+    )
+    file_handler.setFormatter(fmt)
+    root.addHandler(file_handler)
+
+
+def make_hash(*parts: str) -> str:
+    """Стабільний хеш для id новини та дедуплікації."""
+    raw = "|".join((p or "").strip().lower() for p in parts)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
