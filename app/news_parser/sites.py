@@ -92,20 +92,25 @@ def fetch_site(source: Source) -> list[dict]:
     return parse_html(response.content, source.url, source.name)
 
 
-def save_news(db: Session, items: list[dict]) -> int:
-    """Зберігає нові новини, пропускає дублі. Повертає кількість доданих."""
+def save_news(db: Session, items: list[dict], check_title: bool = True) -> int:
+    """Зберігає нові новини, пропускає дублі. Повертає кількість доданих.
+
+    check_title=False вимикає перевірку «той самий заголовок у тому ж джерелі»
+    (для Telegram, де заголовки постів можуть повторюватися).
+    """
     added = 0
     for item in items:
         news_id = make_hash(item["url"]) if item.get("url") else make_hash(item["title"])
         if db.get(NewsItem, news_id):
             continue
-        same_title = db.scalar(
-            select(NewsItem.id).where(
-                NewsItem.title == item["title"], NewsItem.source == item["source"]
+        if check_title:
+            same_title = db.scalar(
+                select(NewsItem.id).where(
+                    NewsItem.title == item["title"], NewsItem.source == item["source"]
+                )
             )
-        )
-        if same_title:
-            continue
+            if same_title:
+                continue
         db.add(NewsItem(id=news_id, **item))
         db.flush()
         added += 1

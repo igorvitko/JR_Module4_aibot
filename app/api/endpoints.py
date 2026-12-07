@@ -10,6 +10,7 @@ from app.api.schemas import (
     SourceUpdate, normalize_tg_username,
 )
 from app.news_parser.sites import parse_all_sites
+from app.news_parser.telegram import parse_all_telegram
 from app.models import Keyword, NewsItem, Post, Source, SourceType, get_db
 
 logger = logging.getLogger(__name__)
@@ -202,3 +203,9 @@ def list_news(
 def run_site_parsing(db: Session = Depends(get_db)):
     """Обходить усі активні джерела типу `site`. З дня 5 це ж виконує Celery за розкладом."""
     return parse_all_sites(db)
+
+
+@router.post("/parse/telegram", tags=["news"], summary="Запустити парсинг Telegram-каналів вручну")
+def run_telegram_parsing(db: Session = Depends(get_db)):
+    """Читає останні пости активних джерел типу `tg`. Потребує авторизованої сесії Telethon."""
+    return parse_all_telegram(db)
