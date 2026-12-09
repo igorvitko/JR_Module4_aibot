@@ -9,6 +9,8 @@ class Settings(BaseSettings):
     DATABASE_URL: str = "sqlite:///./aibot.db"
     REDIS_URL: str = "redis://localhost:6379/0"
     LOG_LEVEL: str = "INFO"
+    CELERY_BROKER_URL: str = ""  # якщо порожньо — береться REDIS_URL
+    PARSE_INTERVAL_MINUTES: int = 30
 
     TG_API_ID: int | None = None
     TG_API_HASH: str = ""

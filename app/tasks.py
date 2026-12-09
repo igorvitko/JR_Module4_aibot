@@ -1,1 +1,45 @@
-# Буде реалізовано в наступні дні
+"""Celery-таски. Усі «важкі» операції (парсинг, далі — генерація і публікація) живуть тут."""
+import logging
+
+from celery_worker import celery_app
+from app.models import SessionLocal
+from app.news_parser.sites import parse_all_sites
+from app.news_parser.telegram import parse_all_telegram
+
+logger = logging.getLogger(__name__)
+
+MAX_RETRIES = 3
+RETRY_BASE_DELAY = 60  # секунд; далі 60, 120, 240
+
+
+def _all_failed(stats: dict) -> bool:
+    """True, якщо були джерела, і жодне не спрацювало (схоже на збій мережі/сервісу)."""
+    return stats["sources"] > 0 and len(stats["errors"]) >= stats["sources"] and stats["found"] == 0
+
+
+def _run_parser(task, parser, label: str) -> dict:
+    with SessionLocal() as db:
+        stats = parser(db)
+    logger.info("%s: %s", label, stats)
+
+    if _all_failed(stats):
+        delay = RETRY_BASE_DELAY * 2 ** task.request.retries
+        logger.warning("%s: усі джерела з помилкою, повтор через %d с", label, delay)
+        raise task.retry(
+            exc=RuntimeError(f"{label}: усі джерела недоступні"),
+            countdown=delay,
+            max_retries=MAX_RETRIES,
+        )
+    return stats
+
+
+@celery_app.task(bind=True, name="app.tasks.parse_sites")
+def parse_sites(self) -> dict:
+    """Збір новин із сайтів."""
+    return _run_parser(self, parse_all_sites, "Парсинг сайтів")
+
+
+@celery_app.task(bind=True, name="app.tasks.parse_telegram")
+def parse_telegram(self) -> dict:
+    """Збір новин із Telegram-каналів."""
+    return _run_parser(self, parse_all_telegram, "Парсинг Telegram")

@@ -7,3 +7,4 @@ __pycache__/
 *.session-journal
 .pytest_cache/
 logs/
+celerybeat-schedule*
