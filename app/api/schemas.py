@@ -98,3 +98,51 @@ class NewsItemOut(BaseModel):
     source: str
     published_at: datetime
     raw_text: Optional[str] = None
+
+
+# ---------- Filters ----------
+
+class FilterConfigIn(BaseModel):
+    languages: list[str] = Field(
+        default_factory=list,
+        description="Дозволені мови (коди ISO: uk, en, ru...). Порожньо — будь-яка мова",
+        examples=[["uk", "en"]],
+    )
+    include_sources: list[str] = Field(
+        default_factory=list,
+        description="Беремо лише ці джерела (за name). Порожньо — усі",
+    )
+    exclude_sources: list[str] = Field(
+        default_factory=list, description="Ці джерела ігноруємо (за name)"
+    )
+
+    @model_validator(mode="after")
+    def normalize(self):
+        langs = []
+        for lang in self.languages:
+            lang = lang.strip().lower()
+            if not re.fullmatch(r"[a-z]{2,3}(-[a-z]{2,4})?", lang):
+                raise ValueError(f"Некоректний код мови: {lang!r}")
+            if lang not in langs:
+                langs.append(lang)
+        self.languages = langs
+        self.include_sources = list(dict.fromkeys(s.strip() for s in self.include_sources if s.strip()))
+        self.exclude_sources = list(dict.fromkeys(s.strip() for s in self.exclude_sources if s.strip()))
+        return self
+
+
+class FilterConfigOut(FilterConfigIn):
+    model_config = ConfigDict(from_attributes=True)
+
+
+# ---------- Posts ----------
+
+class PostOut(BaseModel):
+    id: int
+    news_id: str
+    news_title: Optional[str] = None
+    news_url: Optional[str] = None
+    generated_text: str
+    published_at: Optional[datetime] = None
+    status: str
+    error: Optional[str] = None

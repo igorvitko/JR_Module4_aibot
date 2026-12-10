@@ -4,7 +4,10 @@ import logging
 from celery_worker import celery_app
 from app.models import SessionLocal
 from app.news_parser.sites import parse_all_sites
+from app.news_filter import run_filter
 from app.news_parser.telegram import parse_all_telegram
+from app.utils import get_redis
+from redis.exceptions import RedisError
 
 logger = logging.getLogger(__name__)
 
@@ -43,3 +46,15 @@ def parse_sites(self) -> dict:
 def parse_telegram(self) -> dict:
     """Збір новин із Telegram-каналів."""
     return _run_parser(self, parse_all_telegram, "Парсинг Telegram")
+
+
+@celery_app.task(bind=True, name="app.tasks.filter_news")
+def filter_news(self) -> dict:
+    """Фільтрація нових новин; що пройшло — стає постом зі статусом new."""
+    try:
+        with SessionLocal() as db:
+            stats = run_filter(db, get_redis())
+    except RedisError as exc:
+        raise self.retry(exc=exc, countdown=RETRY_BASE_DELAY, max_retries=MAX_RETRIES)
+    logger.info("Фільтрація: %s", stats)
+    return stats

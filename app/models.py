@@ -2,7 +2,7 @@ import enum
 from datetime import datetime, timezone
 
 from sqlalchemy import (
-    Boolean, DateTime, Enum, ForeignKey, String, Text, create_engine,
+    JSON, Boolean, DateTime, Enum, ForeignKey, String, Text, create_engine,
 )
 from sqlalchemy.orm import (
     DeclarativeBase, Mapped, mapped_column, relationship, sessionmaker,
@@ -79,6 +79,17 @@ class Post(Base):
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     news: Mapped[NewsItem] = relationship(back_populates="posts")
+
+
+class FilterConfig(Base):
+    """Єдиний рядок (id=1) з налаштуваннями фільтрів. Порожній список = без обмеження."""
+
+    __tablename__ = "filter_config"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    languages: Mapped[list] = mapped_column(JSON, default=list)
+    include_sources: Mapped[list] = mapped_column(JSON, default=list)
+    exclude_sources: Mapped[list] = mapped_column(JSON, default=list)
 
 
 def init_db() -> None:

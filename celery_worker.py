@@ -38,6 +38,10 @@ celery_app.conf.update(
             "task": "app.tasks.parse_telegram",
             "schedule": settings.PARSE_INTERVAL_MINUTES * 60,
         },
+        "filter-news": {  # з дня 9 замінимо на повний ланцюжок
+            "task": "app.tasks.filter_news",
+            "schedule": settings.PARSE_INTERVAL_MINUTES * 60,
+        },
     },
 )
 

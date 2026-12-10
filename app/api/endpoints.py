@@ -1,17 +1,21 @@
 import logging
 from typing import Optional
 
+from redis.exceptions import RedisError
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.api.schemas import (
-    KeywordCreate, KeywordOut, NewsItemOut, SourceBase, SourceCreate, SourceOut,
+    FilterConfigIn, FilterConfigOut, KeywordCreate, KeywordOut, NewsItemOut,
+    PostOut, SourceBase, SourceCreate, SourceOut,
     SourceUpdate, normalize_tg_username,
 )
 from app.news_parser.sites import parse_all_sites
 from app.news_parser.telegram import parse_all_telegram
-from app.models import Keyword, NewsItem, Post, Source, SourceType, get_db
+from app.models import Keyword, NewsItem, Post, PostStatus, Source, SourceType, get_db
+from app.news_filter import get_filter_config, reset_filter_state, run_filter
+from app.utils import get_redis
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api")
@@ -209,3 +213,73 @@ def run_site_parsing(db: Session = Depends(get_db)):
 def run_telegram_parsing(db: Session = Depends(get_db)):
     """Читає останні пости активних джерел типу `tg`. Потребує авторизованої сесії Telethon."""
     return parse_all_telegram(db)
+
+
+# ---------- Filters ----------
+
+@router.get("/filters/", response_model=FilterConfigOut, tags=["filters"],
+            summary="Поточні налаштування фільтрів")
+def get_filters(db: Session = Depends(get_db)):
+    """Мова і джерела. Ключові слова керуються окремо через `/api/keywords/`."""
+    return get_filter_config(db)
+
+
+@router.put("/filters/", response_model=FilterConfigOut, tags=["filters"],
+            summary="Змінити налаштування фільтрів")
+def update_filters(data: FilterConfigIn, db: Session = Depends(get_db)):
+    """Повністю замінює налаштування. Порожній список означає «без обмеження».
+
+    Після зміни викличте `POST /api/filter/reset`, щоб відхилені раніше новини
+    перевірилися за новими правилами.
+    """
+    config = get_filter_config(db)
+    config.languages = data.languages
+    config.include_sources = data.include_sources
+    config.exclude_sources = data.exclude_sources
+    db.commit()
+    logger.info("Оновлено фільтри: %s", data.model_dump())
+    return config
+
+
+@router.post("/filter/run", tags=["filters"], summary="Запустити фільтрацію вручну")
+def run_filtering(db: Session = Depends(get_db)):
+    """Перевіряє нові новини: джерело → мова → ключові слова → дублі.
+    Що пройшло, отримує пост зі статусом `new`."""
+    try:
+        return run_filter(db, get_redis())
+    except RedisError as exc:
+        raise HTTPException(status_code=503, detail=f"Redis недоступний: {exc}")
+
+
+@router.post("/filter/reset", tags=["filters"], summary="Скинути пам'ять фільтра")
+def reset_filtering(
+    include_content: bool = Query(False, description="Також забути хеші змісту (дублі)"),
+):
+    """Після зміни фільтрів: відхилені раніше новини будуть перевірені знову."""
+    try:
+        reset_filter_state(get_redis(), include_content)
+    except RedisError as exc:
+        raise HTTPException(status_code=503, detail=f"Redis недоступний: {exc}")
+    return {"status": "reset", "include_content": include_content}
+
+
+# ---------- Posts ----------
+
+@router.get("/posts/", response_model=list[PostOut], tags=["posts"], summary="Список постів")
+def list_posts(
+    status: Optional[PostStatus] = Query(None, description="Фільтр за статусом"),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(50, ge=1, le=500),
+    db: Session = Depends(get_db),
+):
+    stmt = select(Post).order_by(Post.id.desc()).offset(skip).limit(limit)
+    if status is not None:
+        stmt = stmt.where(Post.status == status)
+    return [
+        PostOut(
+            id=p.id, news_id=p.news_id, news_title=p.news.title, news_url=p.news.url,
+            generated_text=p.generated_text, published_at=p.published_at,
+            status=p.status.value, error=p.error,
+        )
+        for p in db.scalars(stmt).all()
+    ]
