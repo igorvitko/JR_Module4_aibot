@@ -10,3 +10,4 @@ beautifulsoup4==4.12.3
 telethon==1.46.0
 celery[redis]==5.4.0
 langdetect==1.0.9
+openai==3.66.0

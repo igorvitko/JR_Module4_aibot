@@ -19,6 +19,12 @@ class Settings(BaseSettings):
 
     OPENAI_API_KEY: str = ""
     OPENAI_MODEL: str = "gpt-4o-mini"
+    # для інших OpenAI-сумісних API; порожньо = OpenAI
+    OPENAI_BASE_URL: str = ""
+    POST_LANGUAGE: str = "українська"
+
+    AI_TIMEOUT: int = 90
+    AI_REASONING_EFFORT: str = ""  # для Gemini: low; для OpenAI оставить пустым
 
 
 settings = Settings()

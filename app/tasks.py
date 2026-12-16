@@ -4,6 +4,7 @@ import logging
 from celery_worker import celery_app
 from app.models import SessionLocal
 from app.news_parser.sites import parse_all_sites
+from app.ai.generator import generate_pending
 from app.news_filter import run_filter
 from app.news_parser.telegram import parse_all_telegram
 from app.utils import get_redis
@@ -57,4 +58,16 @@ def filter_news(self) -> dict:
     except RedisError as exc:
         raise self.retry(exc=exc, countdown=RETRY_BASE_DELAY, max_retries=MAX_RETRIES)
     logger.info("Фільтрація: %s", stats)
+    return stats
+
+
+@celery_app.task(bind=True, name="app.tasks.generate_posts")
+def generate_posts(self) -> dict:
+    """AI-генерація текстів для постів зі статусом new."""
+    with SessionLocal() as db:
+        stats = generate_pending(db)
+    logger.info("Генерація: %s", stats)
+    if stats["retryable"]:
+        delay = RETRY_BASE_DELAY * 2 ** self.request.retries
+        raise self.retry(exc=RuntimeError(stats["error"]), countdown=delay, max_retries=MAX_RETRIES)
     return stats

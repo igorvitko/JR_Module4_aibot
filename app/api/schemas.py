@@ -146,3 +146,27 @@ class PostOut(BaseModel):
     published_at: Optional[datetime] = None
     status: str
     error: Optional[str] = None
+
+
+# ---------- Generation ----------
+
+class GenerateRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=500, description="Заголовок новини")
+    summary: str = Field(default="", description="Короткий опис")
+    text: Optional[str] = Field(default=None, description="Повний текст (необов'язково)")
+    url: Optional[str] = Field(default=None, description="Посилання на джерело (додається до посту)")
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [{
+                "title": "Python 3.13 вийшов із новим JIT-компілятором",
+                "summary": "Розробники представили експериментальний JIT і покращили REPL.",
+                "url": "https://example.com/python-313",
+            }]
+        }
+    )
+
+
+class GenerateResponse(BaseModel):
+    generated_text: str
+    model: str

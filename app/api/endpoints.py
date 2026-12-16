@@ -7,13 +7,18 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.api.schemas import (
-    FilterConfigIn, FilterConfigOut, KeywordCreate, KeywordOut, NewsItemOut,
+    FilterConfigIn, FilterConfigOut, GenerateRequest, GenerateResponse, KeywordCreate, KeywordOut, NewsItemOut,
     PostOut, SourceBase, SourceCreate, SourceOut,
     SourceUpdate, normalize_tg_username,
 )
 from app.news_parser.sites import parse_all_sites
 from app.news_parser.telegram import parse_all_telegram
 from app.models import Keyword, NewsItem, Post, PostStatus, Source, SourceType, get_db
+from app.ai.generator import generate_for_post, generate_pending, generate_post_text
+from app.ai.openai_client import (
+    AIConfigError, AIContentError, AIError, AIQuotaError, AIRateLimitError,
+)
+from app.config import settings
 from app.news_filter import get_filter_config, reset_filter_state, run_filter
 from app.utils import get_redis
 
@@ -283,3 +288,55 @@ def list_posts(
         )
         for p in db.scalars(stmt).all()
     ]
+
+
+# ---------- Generation ----------
+
+def _ai_http_error(exc: AIError) -> HTTPException:
+    if isinstance(exc, AIRateLimitError):
+        code = 429
+    elif isinstance(exc, AIQuotaError):
+        code = 402
+    elif isinstance(exc, AIContentError):
+        code = 422
+    else:  # недоступність, ключ, конфігурація
+        code = 503
+    return HTTPException(status_code=code, detail=str(exc))
+
+
+@router.post("/generate/", response_model=GenerateResponse, tags=["generate"],
+             summary="Протестувати генерацію посту (без збереження)")
+def generate_test(data: GenerateRequest):
+    """Передайте заголовок і опис — отримайте пост. Нічого не зберігається в БД."""
+    try:
+        text = generate_post_text(data.title, data.summary, data.text, data.url)
+    except AIError as exc:
+        raise _ai_http_error(exc)
+    return GenerateResponse(generated_text=text, model=settings.OPENAI_MODEL)
+
+
+@router.post("/generate/pending", tags=["generate"],
+             summary="Згенерувати тексти для постів зі статусом new")
+def generate_pending_posts(limit: int = Query(10, ge=1, le=50), db: Session = Depends(get_db)):
+    """Бере до `limit` постів `new`, генерує текст, ставить статус `generated`.
+    При тимчасовій помилці (rate limit, недоступність) зупиняється й повертає її в `error`."""
+    return generate_pending(db, limit)
+
+
+@router.post("/posts/{post_id}/generate", response_model=PostOut, tags=["generate"],
+             summary="Згенерувати (або перегенерувати) текст для одного посту")
+def generate_one(post_id: int, db: Session = Depends(get_db)):
+    post = db.get(Post, post_id)
+    if not post:
+        raise HTTPException(status_code=404, detail="Пост не знайдено")
+    if post.status == PostStatus.published:
+        raise HTTPException(status_code=409, detail="Пост уже опубліковано")
+    try:
+        generate_for_post(db, post)
+    except AIError as exc:
+        raise _ai_http_error(exc)
+    return PostOut(
+        id=post.id, news_id=post.news_id, news_title=post.news.title, news_url=post.news.url,
+        generated_text=post.generated_text, published_at=post.published_at,
+        status=post.status.value, error=post.error,
+    )
