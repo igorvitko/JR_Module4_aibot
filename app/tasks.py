@@ -6,6 +6,7 @@ from app.models import SessionLocal
 from app.news_parser.sites import parse_all_sites
 from app.ai.generator import generate_pending
 from app.news_filter import run_filter
+from app.telegram.publisher import publish_pending
 from app.news_parser.telegram import parse_all_telegram
 from app.utils import get_redis
 from redis.exceptions import RedisError
@@ -69,5 +70,17 @@ def generate_posts(self) -> dict:
     logger.info("Генерація: %s", stats)
     if stats["retryable"]:
         delay = RETRY_BASE_DELAY * 2 ** self.request.retries
+        raise self.retry(exc=RuntimeError(stats["error"]), countdown=delay, max_retries=MAX_RETRIES)
+    return stats
+
+
+@celery_app.task(bind=True, name="app.tasks.publish_posts")
+def publish_posts(self) -> dict:
+    """Публікація згенерованих постів у Telegram-канал."""
+    with SessionLocal() as db:
+        stats = publish_pending(db)
+    logger.info("Публікація: %s", stats)
+    if stats["retryable"]:
+        delay = max(int(stats["retry_after"]), RETRY_BASE_DELAY)
         raise self.retry(exc=RuntimeError(stats["error"]), countdown=delay, max_retries=MAX_RETRIES)
     return stats

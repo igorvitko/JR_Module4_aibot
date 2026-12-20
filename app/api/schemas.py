@@ -142,6 +142,7 @@ class PostOut(BaseModel):
     news_id: str
     news_title: Optional[str] = None
     news_url: Optional[str] = None
+    source: Optional[str] = None
     generated_text: str
     published_at: Optional[datetime] = None
     status: str
@@ -170,3 +171,12 @@ class GenerateRequest(BaseModel):
 class GenerateResponse(BaseModel):
     generated_text: str
     model: str
+
+
+# ---------- Logs ----------
+
+class LogEntry(BaseModel):
+    time: str
+    level: str
+    logger: str
+    message: str

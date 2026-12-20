@@ -6,6 +6,8 @@ from logging.handlers import RotatingFileHandler
 
 from app.config import settings
 
+LOG_FILE = "logs/app.log"
+
 
 def setup_logging() -> None:
     """Логування в консоль і у файл logs/app.log."""
@@ -22,7 +24,7 @@ def setup_logging() -> None:
     root.addHandler(console)
 
     file_handler = RotatingFileHandler(
-        "logs/app.log", maxBytes=2_000_000, backupCount=3, encoding="utf-8"
+        LOG_FILE, maxBytes=2_000_000, backupCount=3, encoding="utf-8"
     )
     file_handler.setFormatter(fmt)
     root.addHandler(file_handler)

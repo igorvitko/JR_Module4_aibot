@@ -1,5 +1,7 @@
 import logging
-from typing import Optional
+import os
+import re
+from typing import Literal, Optional
 
 from redis.exceptions import RedisError
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
@@ -8,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.api.schemas import (
     FilterConfigIn, FilterConfigOut, GenerateRequest, GenerateResponse, KeywordCreate, KeywordOut, NewsItemOut,
-    PostOut, SourceBase, SourceCreate, SourceOut,
+    LogEntry, PostOut, SourceBase, SourceCreate, SourceOut,
     SourceUpdate, normalize_tg_username,
 )
 from app.news_parser.sites import parse_all_sites
@@ -20,10 +22,22 @@ from app.ai.openai_client import (
 )
 from app.config import settings
 from app.news_filter import get_filter_config, reset_filter_state, run_filter
-from app.utils import get_redis
+from app.telegram.publisher import (
+    AlreadyPublished, PublishContent, PublishError, PublishTransient,
+    publish_pending, publish_single,
+)
+from app.utils import LOG_FILE, get_redis
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api")
+
+
+def _post_out(p: Post) -> PostOut:
+    return PostOut(
+        id=p.id, news_id=p.news_id, news_title=p.news.title, news_url=p.news.url,
+        source=p.news.source, generated_text=p.generated_text, published_at=p.published_at,
+        status=p.status.value, error=p.error,
+    )
 
 
 # ---------- System ----------
@@ -270,7 +284,7 @@ def reset_filtering(
 
 # ---------- Posts ----------
 
-@router.get("/posts/", response_model=list[PostOut], tags=["posts"], summary="Список постів")
+@router.get("/posts/", response_model=list[PostOut], tags=["posts"], summary="Історія постів")
 def list_posts(
     status: Optional[PostStatus] = Query(None, description="Фільтр за статусом"),
     skip: int = Query(0, ge=0),
@@ -280,14 +294,16 @@ def list_posts(
     stmt = select(Post).order_by(Post.id.desc()).offset(skip).limit(limit)
     if status is not None:
         stmt = stmt.where(Post.status == status)
-    return [
-        PostOut(
-            id=p.id, news_id=p.news_id, news_title=p.news.title, news_url=p.news.url,
-            generated_text=p.generated_text, published_at=p.published_at,
-            status=p.status.value, error=p.error,
-        )
-        for p in db.scalars(stmt).all()
-    ]
+    return [_post_out(p) for p in db.scalars(stmt).all()]
+
+
+@router.get("/posts/{post_id}", response_model=PostOut, tags=["posts"],
+            summary="Отримати пост за id")
+def get_post(post_id: int, db: Session = Depends(get_db)):
+    post = db.get(Post, post_id)
+    if not post:
+        raise HTTPException(status_code=404, detail="Пост не знайдено")
+    return _post_out(post)
 
 
 # ---------- Generation ----------
@@ -335,8 +351,64 @@ def generate_one(post_id: int, db: Session = Depends(get_db)):
         generate_for_post(db, post)
     except AIError as exc:
         raise _ai_http_error(exc)
-    return PostOut(
-        id=post.id, news_id=post.news_id, news_title=post.news.title, news_url=post.news.url,
-        generated_text=post.generated_text, published_at=post.published_at,
-        status=post.status.value, error=post.error,
-    )
+    return _post_out(post)
+
+
+# ---------- Publishing ----------
+
+@router.post("/publish/pending", tags=["publish"],
+             summary="Опублікувати пости зі статусом generated")
+def publish_pending_posts(limit: int = Query(5, ge=1, le=20), db: Session = Depends(get_db)):
+    """Публікує до `limit` постів у канал `TG_CHANNEL`. Між постами є пауза.
+    При тимчасовій помилці (FloodWait) зупиняється й повертає її в `error`."""
+    return publish_pending(db, limit)
+
+
+@router.post("/posts/{post_id}/publish", response_model=PostOut, tags=["publish"],
+             summary="Опублікувати один пост (також повторна спроба для failed)")
+def publish_one(post_id: int, db: Session = Depends(get_db)):
+    post = db.get(Post, post_id)
+    if not post:
+        raise HTTPException(status_code=404, detail="Пост не знайдено")
+    try:
+        publish_single(db, post)
+    except AlreadyPublished as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except PublishTransient as exc:
+        raise HTTPException(status_code=429, detail=f"{exc} (повторіть через {exc.retry_after} с)")
+    except PublishContent as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    except PublishError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    return _post_out(post)
+
+
+# ---------- Logs ----------
+
+LOG_LINE = re.compile(r"^(\d{4}-\d{2}-\d{2} [\d:,]+) \| (\w+)\s*\| ([\w.]+) \| (.*)$")
+LOG_TAIL_BYTES = 2_000_000
+
+
+@router.get("/logs/errors", response_model=list[LogEntry], tags=["logs"],
+            summary="Останні помилки з логу")
+def error_logs(
+    level: Literal["ERROR", "WARNING"] = Query("ERROR", description="ERROR — лише помилки; WARNING — також попередження"),
+    limit: int = Query(50, ge=1, le=500),
+):
+    """Читає `logs/app.log` і повертає найновіші записи (спочатку свіжі)."""
+    if not os.path.exists(LOG_FILE):
+        return []
+    wanted = {"ERROR", "CRITICAL"} | ({"WARNING"} if level == "WARNING" else set())
+    with open(LOG_FILE, "rb") as fh:
+        fh.seek(0, os.SEEK_END)
+        fh.seek(max(0, fh.tell() - LOG_TAIL_BYTES))
+        lines = fh.read().decode("utf-8", errors="replace").splitlines()
+    entries = []
+    for line in reversed(lines):
+        m = LOG_LINE.match(line)
+        if m and m.group(2) in wanted:
+            entries.append(LogEntry(time=m.group(1), level=m.group(2),
+                                    logger=m.group(3), message=m.group(4)))
+            if len(entries) >= limit:
+                break
+    return entries

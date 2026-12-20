@@ -16,15 +16,13 @@ class Settings(BaseSettings):
     TG_API_HASH: str = ""
     TG_SESSION_NAME: str = "aibot_session"
     TG_CHANNEL: str = ""
+    PUBLISH_DELAY_SECONDS: int = 3  # пауза між постами в одному пакеті
 
     OPENAI_API_KEY: str = ""
     OPENAI_MODEL: str = "gpt-4o-mini"
-    # для інших OpenAI-сумісних API; порожньо = OpenAI
-    OPENAI_BASE_URL: str = ""
+    OPENAI_BASE_URL: str = ""  # для інших OpenAI-сумісних API; порожньо = OpenAI
     POST_LANGUAGE: str = "українська"
-
-    AI_TIMEOUT: int = 90
-    AI_REASONING_EFFORT: str = ""  # для Gemini: low; для OpenAI оставить пустым
-
+    AI_TIMEOUT: int = 0
+    AI_REASONING_EFFORT: str = ""
 
 settings = Settings()
