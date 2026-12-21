@@ -16,7 +16,7 @@ broker = settings.CELERY_BROKER_URL or settings.REDIS_URL
 celery_app = Celery(
     "aibot",
     broker=broker,
-    backend=settings.CELERY_BROKER_URL or settings.REDIS_URL,
+    backend=settings.REDIS_URL,
     include=["app.tasks"],
 )
 
@@ -27,19 +27,13 @@ celery_app.conf.update(
     result_serializer="json",
     accept_content=["json"],
     result_expires=3600,
+    task_ignore_result=True,  # результати тасок не потрібні (кроки ланцюжка незалежні)
     broker_connection_retry_on_startup=True,
     worker_hijack_root_logger=False,  # лишаємо наше логування (консоль + файл)
     beat_schedule={
-        "parse-sites": {
-            "task": "app.tasks.parse_sites",
-            "schedule": settings.PARSE_INTERVAL_MINUTES * 60,
-        },
-        "parse-telegram": {
-            "task": "app.tasks.parse_telegram",
-            "schedule": settings.PARSE_INTERVAL_MINUTES * 60,
-        },
-        "filter-news": {  # з дня 9 замінимо на повний ланцюжок
-            "task": "app.tasks.filter_news",
+        # одна точка входу: парсинг -> фільтр -> генерація -> публікація
+        "pipeline": {
+            "task": "app.tasks.run_pipeline",
             "schedule": settings.PARSE_INTERVAL_MINUTES * 60,
         },
     },

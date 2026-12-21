@@ -6,12 +6,12 @@ from logging.handlers import RotatingFileHandler
 
 from app.config import settings
 
-LOG_FILE = "logs/app.log"
+LOG_FILE = settings.LOG_FILE
 
 
 def setup_logging() -> None:
     """Логування в консоль і у файл logs/app.log."""
-    os.makedirs("logs", exist_ok=True)
+    os.makedirs(os.path.dirname(LOG_FILE) or ".", exist_ok=True)
     fmt = logging.Formatter("%(asctime)s | %(levelname)-8s | %(name)s | %(message)s")
 
     root = logging.getLogger()

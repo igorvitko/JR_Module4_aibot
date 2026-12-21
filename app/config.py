@@ -9,8 +9,12 @@ class Settings(BaseSettings):
     DATABASE_URL: str = "sqlite:///./aibot.db"
     REDIS_URL: str = "redis://localhost:6379/0"
     LOG_LEVEL: str = "INFO"
+    LOG_FILE: str = "logs/app.log"
     CELERY_BROKER_URL: str = ""  # якщо порожньо — береться REDIS_URL
     PARSE_INTERVAL_MINUTES: int = 30
+    AUTO_PUBLISH: bool = True        # False: ланцюжок зупиняється після генерації
+    GENERATE_BATCH_SIZE: int = 10    # скільки постів генерувати за один запуск
+    PUBLISH_BATCH_SIZE: int = 5      # скільки постів публікувати за один запуск
 
     TG_API_ID: int | None = None
     TG_API_HASH: str = ""
@@ -22,7 +26,9 @@ class Settings(BaseSettings):
     OPENAI_MODEL: str = "gpt-4o-mini"
     OPENAI_BASE_URL: str = ""  # для інших OpenAI-сумісних API; порожньо = OpenAI
     POST_LANGUAGE: str = "українська"
-    AI_TIMEOUT: int = 0
-    AI_REASONING_EFFORT: str = ""
+
+    AI_REASONING_EFFORT: str = ""  # для Gemini: low; для OpenAI оставить пустым
+    AI_TIMEOUT: int = 90
+
 
 settings = Settings()

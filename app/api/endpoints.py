@@ -26,6 +26,7 @@ from app.telegram.publisher import (
     AlreadyPublished, PublishContent, PublishError, PublishTransient,
     publish_pending, publish_single,
 )
+from app.tasks import run_pipeline
 from app.utils import LOG_FILE, get_redis
 
 logger = logging.getLogger(__name__)
@@ -412,3 +413,34 @@ def error_logs(
             if len(entries) >= limit:
                 break
     return entries
+
+
+# ---------- Pipeline & stats ----------
+
+@router.post("/pipeline/run", tags=["pipeline"], summary="Запустити повний пайплайн зараз")
+def run_pipeline_now():
+    """Ставить у чергу ланцюжок: парсинг → фільтр → AI → публікація.
+    Потрібні запущені Redis і Celery-воркер; хід виконання видно в логах воркера."""
+    try:
+        result = run_pipeline.apply_async(retry=False)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Не вдалося поставити задачу в чергу (перевірте Redis): {exc}",
+        )
+    return {"status": "queued", "task_id": result.id}
+
+
+@router.get("/stats", tags=["pipeline"], summary="Зведення по новинах і постах")
+def stats(db: Session = Depends(get_db)):
+    """Скільки новин зібрано і скільки постів у кожному статусі."""
+    by_status = {st.value: 0 for st in PostStatus}
+    for status_, count in db.execute(select(Post.status, func.count()).group_by(Post.status)):
+        by_status[status_.value] = count
+    return {
+        "news": db.scalar(select(func.count()).select_from(NewsItem)),
+        "sources_enabled": db.scalar(
+            select(func.count()).select_from(Source).where(Source.enabled.is_(True))
+        ),
+        "posts": by_status,
+    }
