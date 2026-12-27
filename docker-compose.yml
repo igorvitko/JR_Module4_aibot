@@ -1,5 +1,48 @@
+# Лише Redis (для локальної розробки):
+#     docker compose up -d
+# Весь стек — API + воркер + Beat + Redis:
+#     docker compose --profile app up -d --build
+
+x-app: &app
+  build: .
+  env_file: .env
+  environment:
+    # у контейнерах ці значення мають пріоритет над .env
+    REDIS_URL: redis://redis:6379/0
+    DATABASE_URL: sqlite:////data/aibot.db
+    TG_SESSION_NAME: /data/aibot_session
+    LOG_FILE: /data/logs/app.log
+  volumes:
+    - aibot_data:/data
+  depends_on:
+    redis:
+      condition: service_healthy
+  restart: unless-stopped
+  profiles: ["app"]
+
 services:
   redis:
     image: redis:7-alpine
     ports:
       - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    <<: *app
+    ports:
+      - "8000:8000"
+
+  worker:
+    <<: *app
+    command: celery -A celery_worker worker --loglevel=info --pool=solo
+
+  beat:
+    <<: *app
+    command: celery -A celery_worker beat --loglevel=info --schedule=/tmp/celerybeat-schedule
+
+volumes:
+  aibot_data:

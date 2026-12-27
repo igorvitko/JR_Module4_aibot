@@ -76,8 +76,7 @@ def chat(system: str, user: str, max_tokens: int = 2000) -> str:
     """Один запит до моделі з повторами при тимчасових помилках."""
     client = get_client()
     error: AIError | None = None
-
-    extra = (
+    extra = (  # reasoning_effort підтримують не всі моделі, тому передаємо лише за потреби
         {"reasoning_effort": settings.AI_REASONING_EFFORT}
         if settings.AI_REASONING_EFFORT else {}
     )
@@ -116,18 +115,15 @@ def chat(system: str, user: str, max_tokens: int = 2000) -> str:
         except openai.APIStatusError as exc:
             detail = (getattr(exc.response, "text", "") or "")[:300]
             if exc.status_code >= 500:
-                error = AIUnavailableError(
-                    f"Помилка сервера AI ({exc.status_code})")
+                error = AIUnavailableError(f"Помилка сервера AI ({exc.status_code})")
             elif "api key" in detail.lower() or "api_key" in detail.lower():
                 # Gemini повертає 400 на невірний ключ
-                raise AIAuthError(
-                    "AI-сервіс відхилив ключ (перевірте OPENAI_API_KEY)"
-                ) from exc
+                raise AIAuthError("AI-сервіс відхилив ключ (перевірте OPENAI_API_KEY)") from exc
             else:
                 raise AIContentError(
                     f"Запит відхилено ({exc.status_code}): {detail or exc.message}"
                 ) from exc
-                     
+
         if attempt < MAX_ATTEMPTS:
             delay = min(delay, MAX_DELAY)
             logger.warning("AI: %s. Спроба %d/%d, пауза %.1f с", error, attempt, MAX_ATTEMPTS, delay)
