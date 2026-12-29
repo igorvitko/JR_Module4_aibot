@@ -1,5 +1,5 @@
 from app.models import FilterConfig, Keyword, Post
-from app.news_filter import run_filter
+from app.news_filter import keyword_matches, run_filter
 from tests.conftest import make_news
 
 
@@ -21,3 +21,18 @@ def test_filter_keywords_language_and_duplicates(db, redis_fake):
     assert db.query(Post).one().news_id in {"news1", "news3"}  # з двох дублів проходить один
 
     assert run_filter(db, redis_fake)["checked"] == 0   # повторно нічого не перевіряється
+
+
+def test_short_keyword_matches_whole_word_only():
+    # регресія: «ші» помилково знаходилося у слові «шість»
+    assert not keyword_matches("Пошкоджено будівлі та шість авто", ["ші"])
+    assert not keyword_matches("He said the air was clean", ["ai"])
+    assert keyword_matches("Розвиток ШІ в Україні", ["ші"])
+    assert keyword_matches("ШІ-моделі стають кращими", ["ші"])
+    assert keyword_matches("New AI model released", ["ai"])
+
+
+def test_long_keyword_matches_word_start_and_phrases_exactly():
+    assert keyword_matches("Рада ухвалила законопроєкт", ["закон"])
+    assert keyword_matches("Нові технології в медицині", ["нові технології"])
+    assert not keyword_matches("Нові медичні технології", ["нові технології"])

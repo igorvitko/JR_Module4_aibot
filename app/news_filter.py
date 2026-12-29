@@ -42,10 +42,25 @@ def detect_language(text: str) -> str | None:
         return None
 
 
+SHORT_KEYWORD_LEN = 4  # слова до 4 символів (ШІ, AI, GPT) шукаємо лише як слово цілком
+
+
 def keyword_matches(text: str, keywords: list[str]) -> bool:
-    """Збіг на початку слова (так «закон» знайде «законопроєкт», а «ai» не знайде «said»)."""
+    """Збіг із початку слова: «закон» знайде «законопроєкт».
+
+    Короткі ключові слова (до 4 символів) шукаються лише як слово цілком,
+    інакше «ші» збігалося б зі словом «шість», а «ai» — зі словом «air».
+    Ключова фраза з пробілами має збігатися цілком і підряд.
+    """
     low = text.lower()
-    return any(re.search(r"(?<!\w)" + re.escape(k), low) for k in keywords)
+    for keyword in keywords:
+        keyword = keyword.strip()
+        if not keyword:
+            continue
+        tail = r"(?!\w)" if len(keyword) <= SHORT_KEYWORD_LEN else ""
+        if re.search(r"(?<!\w)" + re.escape(keyword) + tail, low):
+            return True
+    return False
 
 
 def _normalize(text: str) -> str:
