@@ -9,6 +9,19 @@ from app.models import Post, PostStatus
 from tests.conftest import make_news
 
 
+@pytest.fixture(autouse=True)
+def reset_params():
+    oc._params.update(token_param="max_tokens", temperature=True)
+    yield
+    oc._params.update(token_param="max_tokens", temperature=True)
+
+
+def _bad_request(message: str):
+    body = '{"error": {"message": "%s", "type": "invalid_request_error"}}' % message
+    response = httpx.Response(400, request=httpx.Request("POST", "http://x"), text=body)
+    return openai.BadRequestError(message, response=response, body=None)
+
+
 def _fake_client(create):
     return NS(chat=NS(completions=NS(create=create)))
 
@@ -73,3 +86,27 @@ def test_generator_transient_error_keeps_post_new(db, monkeypatch):
     db.refresh(post)
     assert stats["retryable"] is True
     assert post.status == PostStatus.new and post.error
+
+
+def test_client_switches_to_max_completion_tokens_and_drops_temperature(monkeypatch):
+    seen = []
+
+    def create(**kwargs):
+        seen.append(kwargs)
+        if "max_tokens" in kwargs:
+            raise _bad_request("Unsupported parameter: 'max_tokens'. Use 'max_completion_tokens' instead.")
+        if "temperature" in kwargs:
+            raise _bad_request("Unsupported value: 'temperature' does not support 0.7 with this model.")
+        return NS(choices=[NS(message=NS(content="ok"))])
+
+    sleeps = []
+    monkeypatch.setattr(oc, "get_client", lambda: _fake_client(create))
+    monkeypatch.setattr(oc, "_sleep", sleeps.append)
+
+    assert oc.chat("system", "user") == "ok"
+    assert "max_completion_tokens" in seen[-1] and "max_tokens" not in seen[-1]
+    assert "temperature" not in seen[-1]
+    assert sleeps == []                      # адаптація параметрів не витрачає спроби
+
+    oc.chat("system", "user")                # наступні запити одразу з правильними параметрами
+    assert len(seen) == 4
